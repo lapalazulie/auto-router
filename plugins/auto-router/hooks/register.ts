@@ -28,6 +28,27 @@ Effort (hoe diep het model nadenkt):
 
 Twijfel je? Kies hoger. Antwoord met ALLEEN JSON: {"model":"opus|sonnet|haiku","effort":"low|medium|high|xhigh|max","why":"max 8 woorden"}`
 
+// Handmatige override: prompt begint met "!" plus model en/of effort,
+// bijv. "!max", "!opus xhigh", "!sonnet". Ontbreekt het model, dan opus;
+// ontbreekt de effort, dan high. Onbekende woorden ("!belangrijk") laten de prompt ongemoeid.
+const WORD = '(opus|sonnet|haiku|low|medium|high|xhigh|max)'
+const OVERRIDE = new RegExp(`^!\\s*${WORD}(?:[\\s/·,]+${WORD})?(?=\\s|$)`, 'i')
+
+export function override(text: string): { choice: Choice; rest: string } | undefined {
+  const m = text.trimStart().match(OVERRIDE)
+  if (!m) return undefined
+  let model: string | undefined
+  let effort: ModelEffort | undefined
+  for (const w of [m[1], m[2]].filter((x): x is string => !!x).map(x => x.toLowerCase())) {
+    if (w in MODELS && !model) model = w
+    else if (EFFORTS.includes(w as ModelEffort) && !effort) effort = w as ModelEffort
+    else return undefined
+  }
+  const rest = text.trimStart().slice(m[0].length).trim()
+  if (rest === '') return undefined
+  return { choice: { model: model ?? 'opus', effort: effort ?? 'high', why: 'handmatig' }, rest }
+}
+
 function parse(text: string): Choice | undefined {
   const m = text.match(/\{[\s\S]*\}/)
   if (!m) return undefined
@@ -68,12 +89,22 @@ export const register: Register = on => {
     }
     const state = isOn ? 'aan' : 'uit'
     const l = last ? `Laatste keuze: ${last.model} / ${last.effort} (${last.why}).` : 'Nog geen keuze gemaakt.'
-    return { text: `Auto-router staat ${state}. ${l} Gebruik /autoroute aan of /autoroute uit.` }
+    return {
+      text: `Auto-router staat ${state}. ${l} Gebruik /autoroute aan of /autoroute uit. Eén prompt zelf kiezen: begin met bijv. !max of !opus xhigh.`,
+    }
   })
 
   on('prompt.submit', async ($, e, next) => {
     // Alleen echte, getypte prompts die een nieuwe beurt starten.
     if (!isOn || e.command || e.isMeta || e.turnId || e.text.trim() === '') return next(e)
+
+    const o = override(e.text)
+    if (o) {
+      pending = o.choice
+      last = pending
+      $.ui.status(`handmatig: ${pending.model} · ${pending.effort}`)
+      return next({ ...e, text: o.rest })
+    }
 
     const r = await $.model.complete({
       model: 'claude-sonnet-5-5',
