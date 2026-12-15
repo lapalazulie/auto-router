@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { override } from './register'
+import { geminiFromCommand, geminiLabel, override } from './register'
 
 test('prefix kiest model en effort en wordt van de prompt gehaald', () => {
   expect(override('+max fix deze bug')).toEqual({
@@ -35,4 +35,25 @@ test('systeemmeldingen vóór de prompt blijven staan en blokkeren de prefix nie
     rest: reminder + 'zeg hoi',
   })
   expect(override(reminder + 'gewone prompt')).toBeUndefined()
+})
+
+test('Gemini-aanroepen in Bash worden herkend met model', () => {
+  expect(geminiFromCommand('gem -f a.pdf -o out.md "vat samen"')).toBe('gemini-4-neon-high')
+  expect(geminiFromCommand('~/.local/bin/gem -a claude-opus-5-5-high "denk na"')).toBe('claude-opus-5-5-high')
+  expect(geminiFromCommand('gem -w "x"')).toBe('gemini-4-hydrogen')
+  expect(geminiFromCommand('gem -i -o beeld.jpg "een kat"')).toBe('nano-banana')
+  expect(geminiFromCommand('cd x && agy -p "hoi" --model gemini-4-carbon-low')).toBe('gemini-4-carbon-low')
+  expect(geminiFromCommand('gemcli-safe chat "hoi" -m gemini-4-hydrogen -o x')).toBe('gemini-4-hydrogen')
+  expect(geminiFromCommand('agy models')).toBeUndefined()
+  expect(geminiFromCommand('gemcli-safe guard-status')).toBeUndefined()
+  expect(geminiFromCommand('tegoed --snel')).toBeUndefined()
+  expect(geminiFromCommand('git commit -m "gem fix"')).toBeUndefined()
+  expect(geminiFromCommand('ls ~/.gemini')).toBeUndefined()
+})
+
+test('label: model en effort leesbaar', () => {
+  expect(geminiLabel('gemini-4-neon-high')).toBe('gemini neon · high')
+  expect(geminiLabel('gemini-4-hydrogen')).toBe('gemini hydrogen')
+  expect(geminiLabel('claude-opus-5-5-high')).toBe('opus (google) · high')
+  expect(geminiLabel('nano-banana')).toBe('gemini beeld')
 })

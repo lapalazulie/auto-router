@@ -38,6 +38,56 @@ const OVERRIDE = new RegExp(`^\\+\\s*${WORD}(?:[\\s/·,]+${WORD})?(?=\\s|$)`, 'i
 // die slaan we over bij het zoeken naar de prefix en laten we daarna staan.
 const LEAD = /^(?:\s*<system-reminder>[\s\S]*?<\/system-reminder>)*\s*/
 
+// Gemini-gebruik herkennen: gem, agy, gemcli(-safe) in Bash en de gemini-web-mcp-tools.
+const AGY_DEFAULT = 'gemini-4-neon-high' // wat agy zonder --model gebruikt
+const BRIDGE_DEFAULT = 'gemini-4-hydrogen' // standaard van de oude brug
+const CLI = /(?:^|[\s;&|(`])(?:\S*\/)?(gem|agy|gemcli-safe|gemcli)(?=\s|$)([^;&|\n]*)/
+
+function flag(args: string, ...names: string[]): string | undefined {
+  for (const n of names) {
+    const m = args.match(new RegExp(`(?:^|\\s)${n}(?:=|\\s+)["']?([\\w.-]+)`))
+    if (m) return m[1]
+  }
+  return undefined
+}
+
+/** Welk Gemini-model een Bash-commando aanroept, of undefined als het geen Gemini is. */
+export function geminiFromCommand(cmd: string): string | undefined {
+  const m = cmd.match(CLI)
+  if (!m) return undefined
+  const [, bin, args = ''] = m
+  if (/^\s*(models|login|--help|-h)\b/.test(args) || /^\s*(guard-status|limits)\b/.test(args)) return undefined
+  if (bin === 'gem') {
+    if (/(?:^|\s)-i(?=\s)/.test(args)) return 'nano-banana'
+    if (/(?:^|\s)-w(?=\s)/.test(args)) return flag(args, '-m') ?? BRIDGE_DEFAULT
+    return flag(args, '-a') ?? AGY_DEFAULT
+  }
+  if (bin === 'agy') return flag(args, '--model') ?? AGY_DEFAULT
+  return flag(args, '-m', '--model') ?? BRIDGE_DEFAULT
+}
+
+/** "gemini-4-neon-high" → "gemini neon · high"; "claude-opus-5-5-high" → "opus (google) · high". */
+export function geminiLabel(model: string): string {
+  const m = model.match(/^(.*?)-(low|medium|high|xhigh)$/)
+  const base = m ? m[1] : model
+  const effort = m ? m[2] : undefined
+  let name = base.replace(/^gemini-\d+(?:\.\d+)?-/, 'gemini ').replace(/^gemini-/, 'gemini ')
+  const claude = base.match(/^claude-(opus|sonnet|haiku)/)
+  if (claude) name = `${claude[1]} (google)`
+  if (model === 'nano-banana') name = 'gemini beeld'
+  return effort ? `${name} · ${effort}` : name
+}
+
+function addModel(list: string[], model: string): string[] {
+  return list.includes(model) ? list : [...list, model]
+}
+
+/** De statusregel: "auto: opus · high  +  gemini neon · high". */
+export function statusText(shown: string, gem: string[]): string | undefined {
+  const g = gem.length ? `${shown ? '  +  ' : ''}${gem.map(geminiLabel).join(', ')}` : ''
+  return shown + g || undefined
+}
+
 export function override(text: string): { choice: Choice; rest: string } | undefined {
   const lead = text.match(LEAD)?.[0] ?? ''
   const body = text.slice(lead.length)
@@ -76,6 +126,9 @@ export const register: Register = on => {
   let pending: Choice | undefined
   let current: { turnId: string; choice: Choice } | undefined
   let last: Choice | undefined
+  let shown = '' // het auto-/handmatig-deel van de statusregel
+  let gem: string[] = [] // Gemini-modellen in deze beurt
+
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -111,7 +164,9 @@ export const register: Register = on => {
     if (o) {
       pending = o.choice
       last = pending
-      $.ui.status(`handmatig: ${pending.model} · ${pending.effort}`)
+      shown = `handmatig: ${pending.model} · ${pending.effort}`
+      gem = []
+      $.ui.status(statusText(shown, gem))
       return next({ ...e, text: o.rest })
     }
 
@@ -126,11 +181,41 @@ export const register: Register = on => {
 
     pending = (r && r.isAnswered && parse(r.text)) || FALLBACK
     last = pending
-    $.ui.status(`auto: ${pending.model} · ${pending.effort}`)
+    shown = `auto: ${pending.model} · ${pending.effort}`
+    gem = []
+    $.ui.status(statusText(shown, gem))
     return next(e)
   }).catch(($, e, next) => {
     // Faalt de router, dan gaat de prompt gewoon door op het sterkste model.
     pending = FALLBACK
+    return next(e)
+  })
+
+  // Gemini via de terminal: gem, agy, gemcli-safe.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const model = geminiFromCommand(e.command)
+    if (!model) return next(e)
+    gem = addModel(gem, model)
+    $.ui.status(statusText(shown, gem))
+    const ran = await next(e)
+    // gem valt bij een fout terug op de oude brug: toon dan dat model.
+    if (ran.deny === undefined && !ran.isError && /\(via oude brug,/.test(String((ran.result as { stdout?: string } | undefined)?.stdout ?? ''))) {
+      gem = gem.filter(x => x !== model)
+      gem = addModel(gem, flag(e.command, '-m') ?? BRIDGE_DEFAULT)
+      $.ui.status(statusText(shown, gem))
+    }
+    return ran
+  }).catch(($, e, next) => next(e))
+
+  // Gemini via de MCP-server van de oude brug.
+  on('tool.call', ($, e, next) => {
+    if (e.tool.startsWith('mcp__gemini-web-mcp__') && !/__(limits|file)$/.test(e.tool)) {
+      const input = e as unknown as { model?: unknown }
+      const kind = e.tool.split('__').pop()
+      const model = typeof input.model === 'string' ? input.model : kind === 'image' ? 'nano-banana' : BRIDGE_DEFAULT
+      gem = addModel(gem, model)
+      $.ui.status(statusText(shown, gem))
+    }
     return next(e)
   })
 
