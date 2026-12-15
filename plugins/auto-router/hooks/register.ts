@@ -34,8 +34,14 @@ Twijfel je? Kies hoger. Antwoord met ALLEEN JSON: {"model":"opus|sonnet|haiku","
 const WORD = '(opus|sonnet|haiku|low|medium|high|xhigh|max)'
 const OVERRIDE = new RegExp(`^\\+\\s*${WORD}(?:[\\s/·,]+${WORD})?(?=\\s|$)`, 'i')
 
+// De app kan systeemmeldingen (<system-reminder>…) vóór de getypte tekst zetten;
+// die slaan we over bij het zoeken naar de prefix en laten we daarna staan.
+const LEAD = /^(?:\s*<system-reminder>[\s\S]*?<\/system-reminder>)*\s*/
+
 export function override(text: string): { choice: Choice; rest: string } | undefined {
-  const m = text.trimStart().match(OVERRIDE)
+  const lead = text.match(LEAD)?.[0] ?? ''
+  const body = text.slice(lead.length)
+  const m = body.match(OVERRIDE)
   if (!m) return undefined
   let model: string | undefined
   let effort: ModelEffort | undefined
@@ -44,9 +50,12 @@ export function override(text: string): { choice: Choice; rest: string } | undef
     else if (EFFORTS.includes(w as ModelEffort) && !effort) effort = w as ModelEffort
     else return undefined
   }
-  const rest = text.trimStart().slice(m[0].length).trim()
-  if (rest === '') return undefined
-  return { choice: { model: model ?? 'opus', effort: effort ?? 'high', why: 'handmatig' }, rest }
+  const after = body.slice(m[0].length).trim()
+  if (after === '') return undefined
+  return {
+    choice: { model: model ?? 'opus', effort: effort ?? 'high', why: 'handmatig' },
+    rest: lead.trim() ? lead + after : after,
+  }
 }
 
 function parse(text: string): Choice | undefined {

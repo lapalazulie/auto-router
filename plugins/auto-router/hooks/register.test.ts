@@ -27,3 +27,12 @@ test('geen override bij gewone tekst, onbekende woorden of een lege prompt', () 
 test('een uitroepteken is geen override meer (bash-modus)', () => {
   expect(override('!max doe x')).toBeUndefined()
 })
+
+test('systeemmeldingen vóór de prompt blijven staan en blokkeren de prefix niet', () => {
+  const reminder = '<system-reminder>\nAn MCP server did not start.\n</system-reminder>\n\n'
+  expect(override(reminder + '+max zeg hoi')).toEqual({
+    choice: { model: 'opus', effort: 'max', why: 'handmatig' },
+    rest: reminder + 'zeg hoi',
+  })
+  expect(override(reminder + 'gewone prompt')).toBeUndefined()
+})
