@@ -2,6 +2,6 @@
   "name": "auto-router",
   "owner": { "name": "lapalazulie" },
   "plugins": [
-    { "name": "auto-router", "source": "./plugins/auto-router", "description": "Kiest per prompt zelf het model en effort-niveau, met kwaliteit boven kosten" }
+    { "name": "auto-router", "source": "./plugins/auto-router", "description": "Kiest per prompt zelf het model en effort-niveau, met kwaliteit voorop, houdt de vorige keuze bij korte vervolgberichten en heeft een duo-modus (+duo) met Gemini" }
   ]
 }

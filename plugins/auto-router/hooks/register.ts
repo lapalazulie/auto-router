@@ -12,12 +12,12 @@ const EFFORTS: readonly ModelEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'
 // Kwaliteit boven kosten: bij twijfel of fouten altijd het sterkste model.
 const FALLBACK: Choice = { model: 'opus', effort: 'high', why: 'standaard (geen oordeel)' }
 
-const ROUTER = `Je bent een router voor een AI-codeerassistent. Kies voor het verzoek hieronder het model en effort-niveau dat het JUISTE, volledige antwoord oplevert. Kosten spelen GEEN rol: kies alleen een lichter model of lagere effort als dat de kwaliteit aantoonbaar niet raakt.
+const ROUTER = `Je bent een router voor een AI-codeerassistent. Kies voor het verzoek hieronder het model en effort-niveau dat het JUISTE, volledige antwoord oplevert. Kwaliteit gaat voor: kies alleen een lichter model of lagere effort als dat de kwaliteit aantoonbaar niet raakt.
 
 Modellen:
 - opus: het sterkste model. Standaard voor alles met code, analyse, schrijven, plannen, debuggen, onderzoek, of meerdere stappen.
 - sonnet: alleen voor eenvoudige, eenduidige vragen of kleine bewerkingen waar elk sterk model hetzelfde juiste antwoord geeft.
-- haiku: alleen voor triviale berichten (groet, bedankje, "ok", een ja/nee-bevestiging).
+- haiku: alleen voor een groet of bedankje waar geen werk op volgt. Een bevestiging ("ja", "doe maar", "gedaan", "ingelogd") zet een taak voort: kies dan wat die taak nodig heeft.
 
 Effort (hoe diep het model nadenkt):
 - low: triviaal
@@ -41,7 +41,8 @@ const LEAD = /^(?:\s*<system-reminder>[\s\S]*?<\/system-reminder>)*\s*/
 // Gemini-gebruik herkennen: gem, agy, gemcli(-safe) in Bash en de gemini-web-mcp-tools.
 const AGY_DEFAULT = 'gemini-4-neon-high' // wat agy zonder --model gebruikt
 const BRIDGE_DEFAULT = 'gemini-4-hydrogen' // standaard van de oude brug
-const CLI = /(?:^|[\s;&|(`])(?:\S*\/)?(gem|agy|gemcli-safe|gemcli)(?=\s|$)([^;&|\n]*)/
+// Geen backtick als begin: `gem -a …` in gewone tekst (bijv. een heredoc) is geen aanroep.
+const CLI = /(?:^|[\s;&|(])(?:\S*\/)?(gem|agy|gemcli-safe|gemcli)(?=\s|$)([^;&|\n`]*)/
 
 function flag(args: string, ...names: string[]): string | undefined {
   for (const n of names) {
@@ -108,6 +109,48 @@ export function override(text: string): { choice: Choice; rest: string } | undef
   }
 }
 
+// Duo-modus: "+duo <vraag>" laat Claude (opus · max) in rondes sparren met Gemini op het hoogste niveau.
+const DUO = /^\+\s*duo(?=\s|$)/i
+export const DUO_SKILL = '~/AI-brein/.agents/skills/duo-onderzoek/SKILL.md'
+
+export function duo(text: string): { choice: Choice; rest: string } | undefined {
+  const lead = text.match(LEAD)?.[0] ?? ''
+  const body = text.slice(lead.length)
+  const m = body.match(DUO)
+  if (!m) return undefined
+  const after = body.slice(m[0].length).trim()
+  if (after === '') return undefined
+  const instr = `[Duo-modus] Lees eerst ${DUO_SKILL} en volg die: denk zelf op het hoogste niveau na en spar in rondes met Gemini op het hoogste niveau voordat je antwoordt.\n\n`
+  return {
+    choice: { model: 'opus', effort: 'max', why: 'duo' },
+    rest: (lead.trim() ? lead : '') + instr + after,
+  }
+}
+
+// Een kort vervolgbericht ("ja", "Ingelogd", "gedaan", "neem scherm over") zet de vorige taak voort.
+// De router ziet alleen dit bericht en vond zulke berichten triviaal, waardoor haiku echt werk deed.
+// Daarom houden we dan de vorige keuze. Alleen een los bedankje gaat naar haiku.
+const FOLLOW_UP_MAX = 60
+const THANKS = /^(bedankt|dank ?je( wel)?|dankjewel|dank u( wel)?|thanks|thank you|thx|merci)[\s!.,]*$/i
+
+export function followUp(text: string, lastWork: Choice | undefined): Choice | undefined {
+  if (!lastWork) return undefined
+  const body = text.replace(LEAD, '').trim()
+  if (body === '' || body.length > FOLLOW_UP_MAX) return undefined
+  if (THANKS.test(body)) return { model: 'haiku', effort: 'low', why: 'bedankje' }
+  return { ...lastWork, why: 'vervolg: vorige keuze' }
+}
+
+// Midden in een sessie niet naar sonnet wisselen: de hele context moet dan opnieuw de cache in.
+// Gemeten (9-16 dec 2026): sonnet-beurten kostten zo samen meer dan dezelfde beurten op opus.
+// Opus met de effort die de router koos is dan beter en goedkoper.
+export function keepModel(choice: Choice, lastWork: Choice | undefined): Choice {
+  if (lastWork && lastWork.model === 'opus' && choice.model === 'sonnet') {
+    return { ...choice, model: 'opus', why: `${choice.why} (opus gehouden)`.trim() }
+  }
+  return choice
+}
+
 function parse(text: string): Choice | undefined {
   const m = text.match(/\{[\s\S]*\}/)
   if (!m) return undefined
@@ -126,6 +169,7 @@ export const register: Register = on => {
   let pending: Choice | undefined
   let current: { turnId: string; choice: Choice } | undefined
   let last: Choice | undefined
+  let lastWork: Choice | undefined // laatste keuze voor echt werk (nooit haiku)
   let shown = '' // het auto-/handmatig-deel van de statusregel
   let gem: string[] = [] // Gemini-modellen in deze beurt
 
@@ -152,7 +196,7 @@ export const register: Register = on => {
     const state = isOn ? 'aan' : 'uit'
     const l = last ? `Laatste keuze: ${last.model} / ${last.effort} (${last.why}).` : 'Nog geen keuze gemaakt.'
     return {
-      text: `Auto-router staat ${state}. ${l} Gebruik /autoroute aan of /autoroute uit. Eén prompt zelf kiezen: begin met bijv. +max of +opus xhigh.`,
+      text: `Auto-router staat ${state}. ${l} Gebruik /autoroute aan of /autoroute uit. Eén prompt zelf kiezen: begin met bijv. +max of +opus xhigh. Claude en Gemini laten sparren op het hoogste niveau: +duo <vraag>.`,
     }
   })
 
@@ -160,14 +204,35 @@ export const register: Register = on => {
     // Alleen echte, getypte prompts die een nieuwe beurt starten.
     if (!isOn || e.command || e.isMeta || e.turnId || e.text.trim() === '') return next(e)
 
+    const d = duo(e.text)
+    if (d) {
+      pending = d.choice
+      last = lastWork = pending
+      shown = `duo: ${pending.model} · ${pending.effort}`
+      gem = []
+      $.ui.status(statusText(shown, gem))
+      return next({ ...e, text: d.rest })
+    }
+
     const o = override(e.text)
     if (o) {
       pending = o.choice
       last = pending
+      if (pending.model !== 'haiku') lastWork = pending
       shown = `handmatig: ${pending.model} · ${pending.effort}`
       gem = []
       $.ui.status(statusText(shown, gem))
       return next({ ...e, text: o.rest })
+    }
+
+    const f = followUp(e.text, lastWork)
+    if (f) {
+      pending = f
+      last = pending
+      shown = `${f.why === 'bedankje' ? 'auto' : 'vervolg'}: ${pending.model} · ${pending.effort}`
+      gem = []
+      $.ui.status(statusText(shown, gem))
+      return next(e)
     }
 
     const r = await $.model.complete({
@@ -179,8 +244,9 @@ export const register: Register = on => {
       timeoutMs: 15000,
     }).catch(() => undefined)
 
-    pending = (r && r.isAnswered && parse(r.text)) || FALLBACK
+    pending = keepModel((r && r.isAnswered && parse(r.text)) || FALLBACK, lastWork)
     last = pending
+    if (pending.model !== 'haiku') lastWork = pending
     shown = `auto: ${pending.model} · ${pending.effort}`
     gem = []
     $.ui.status(statusText(shown, gem))

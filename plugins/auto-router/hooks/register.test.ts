@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { geminiFromCommand, geminiLabel, override } from './register'
+import { duo, followUp, geminiFromCommand, geminiLabel, keepModel, override } from './register'
 
 test('prefix kiest model en effort en wordt van de prompt gehaald', () => {
   expect(override('+max fix deze bug')).toEqual({
@@ -56,4 +56,36 @@ test('label: model en effort leesbaar', () => {
   expect(geminiLabel('gemini-4-hydrogen')).toBe('gemini hydrogen')
   expect(geminiLabel('claude-opus-5-5-high')).toBe('opus (google) · high')
   expect(geminiLabel('nano-banana')).toBe('gemini beeld')
+})
+
+test('tekst met een backtick ervoor is geen Gemini-aanroep', () => {
+  expect(geminiFromCommand("python3 - <<'EOF'\nnew = 'Antigravity Claude (`gem -a claude-sonnet-5-5-high`)'\nEOF")).toBeUndefined()
+})
+
+const opusHigh = { model: 'opus', effort: 'high' as const, why: 'code' }
+
+test('kort vervolgbericht houdt de vorige keuze, een bedankje gaat naar haiku', () => {
+  expect(followUp('ja', opusHigh)).toEqual({ model: 'opus', effort: 'high', why: 'vervolg: vorige keuze' })
+  expect(followUp('Ingelogd', opusHigh)?.model).toBe('opus')
+  expect(followUp('Neem scherm over', opusHigh)?.model).toBe('opus')
+  expect(followUp('<system-reminder>\nx\n</system-reminder>\n\nja doe maar', opusHigh)?.model).toBe('opus')
+  expect(followUp('Bedankt!', opusHigh)).toEqual({ model: 'haiku', effort: 'low', why: 'bedankje' })
+  expect(followUp('ja', undefined)).toBeUndefined()
+  expect(followUp('schrijf een uitgebreid plan voor de nieuwe website met alle paginas', opusHigh)).toBeUndefined()
+})
+
+test('midden in een opus-sessie wordt sonnet opus met dezelfde effort', () => {
+  expect(keepModel({ model: 'sonnet', effort: 'low', why: 'simpel' }, opusHigh)).toEqual({ model: 'opus', effort: 'low', why: 'simpel (opus gehouden)' })
+  expect(keepModel({ model: 'sonnet', effort: 'low', why: 'simpel' }, undefined).model).toBe('sonnet')
+  expect(keepModel({ model: 'haiku', effort: 'low', why: 'groet' }, opusHigh).model).toBe('haiku')
+})
+
+test('+duo zet opus max en voegt de duo-instructie toe', () => {
+  const d = duo('+duo moet ik een tweede bedrijf starten?')
+  expect(d?.choice).toEqual({ model: 'opus', effort: 'max', why: 'duo' })
+  expect(d?.rest.startsWith('[Duo-modus]')).toBe(true)
+  expect(d?.rest.endsWith('moet ik een tweede bedrijf starten?')).toBe(true)
+  expect(duo('+duo')).toBeUndefined()
+  expect(duo('+duol x')).toBeUndefined()
+  expect(duo('gewone vraag')).toBeUndefined()
 })
