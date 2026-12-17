@@ -1,5 +1,59 @@
 import { expect, test } from 'claude-code/testing'
-import { duo, followUp, geminiFromCommand, geminiLabel, keepModel, override } from './register'
+import { busy, classify, duo, explicitModel, followUp, geminiFromCommand, geminiLabel, keepModel, lower, offReason, override } from './register'
+
+test('lokale regelset: groet en bedankje naar haiku', () => {
+  expect(classify('hoi')).toEqual({ model: 'haiku', effort: 'low', why: 'groet of bedankje' })
+  expect(classify('Bedankt!').model).toBe('haiku')
+  expect(classify('<system-reminder>\nx\n</system-reminder>\n\ngoedemorgen').model).toBe('haiku')
+})
+
+test('lokale regelset: code en debuggen naar opus high, zwaar werk naar xhigh', () => {
+  expect(classify('fix de bug in register.ts')).toEqual({ model: 'opus', effort: 'high', why: 'code of debuggen' })
+  expect(classify('Traceback (most recent call last): KeyError')).toMatchObject({ model: 'opus', effort: 'high' })
+  expect(classify('waarom crasht mijn script?')).toMatchObject({ model: 'opus', effort: 'high' })
+  expect(classify('refactor de hele sync-laag')).toMatchObject({ model: 'opus', effort: 'xhigh' })
+  expect(classify('denk na over de architectuur van de app')).toMatchObject({ model: 'opus', effort: 'xhigh' })
+})
+
+test('lokale regelset: Gemini-werk en korte vragen naar sonnet medium', () => {
+  expect(classify('zoek de openingstijden van de gemeente op')).toEqual({ model: 'sonnet', effort: 'medium', why: 'Gemini-werk aansturen' })
+  expect(classify('vat deze pdf samen')).toMatchObject({ model: 'sonnet', effort: 'medium' })
+  expect(classify('vertaal dit naar het Engels: tot morgen')).toMatchObject({ model: 'sonnet' })
+  expect(classify('wanneer is de SOJP kerstmarkt?')).toEqual({ model: 'sonnet', effort: 'medium', why: 'korte vraag' })
+})
+
+test('lokale regelset: afweging, lange en meerstaps-verzoeken blijven op opus', () => {
+  expect(classify('moet ik een tweede bedrijf starten?')).toMatchObject({ model: 'opus', effort: 'high' })
+  expect(classify('zoek uit welke zorgverzekering het beste is')).toMatchObject({ model: 'opus' })
+  expect(classify('doe dit:\n1. mail lezen\n2. antwoord opstellen\n3. agenda bijwerken')).toMatchObject({ model: 'opus', effort: 'high' })
+  expect(classify('x'.repeat(1600))).toMatchObject({ model: 'opus', effort: 'high' })
+  expect(classify('maak een caption voor mijn nieuwe reel over de Twentse midwinterhoorn')).toEqual({ model: 'opus', effort: 'high', why: 'standaard' })
+})
+
+test('Bravo Beveiliging is geen security-werk', () => {
+  expect(classify('maak de factuur voor Bravo Beveiliging klaar')).toMatchObject({ effort: 'high' })
+})
+
+test('5 uur boven 80%: effort een stap lager, daarna of zonder data niet', () => {
+  const nu = 1_800_000_000
+  expect(busy({ five_hour: { used_percentage: 85, resets_at: nu + 600 } }, nu)).toBe(true)
+  expect(busy({ five_hour: { used_percentage: 80, resets_at: nu + 600 } }, nu)).toBe(false)
+  expect(busy({ five_hour: { used_percentage: 95, resets_at: nu - 1 } }, nu)).toBe(false)
+  expect(busy(undefined, nu)).toBe(false)
+  expect(lower({ model: 'opus', effort: 'xhigh', why: 'zwaar werk' })).toEqual({ model: 'opus', effort: 'high', why: 'zwaar werk, zuinig (5u > 80%)' })
+  expect(lower({ model: 'haiku', effort: 'low', why: 'x' }).effort).toBe('low')
+})
+
+test('router uit bij AUTO_ROUTER_OFF of een expliciete --model, niet bij de desktop-app', () => {
+  expect(offReason('1', '')).toBe('AUTO_ROUTER_OFF')
+  expect(offReason('0', '')).toBeUndefined()
+  expect(offReason(undefined, 'claude -p --model haiku --strict-mcp-config ok')).toBe('--model')
+  expect(offReason(undefined, '/Users/x/.local/bin/claude -p --model=sonnet hoi')).toBe('--model')
+  expect(offReason(undefined, 'claude -p hoi')).toBeUndefined()
+  expect(explicitModel('claude --output-format stream-json --verbose --input-format stream-json --model=claude-opus-5-5 --effort=xhigh')).toBe(false)
+  expect(explicitModel('claude --input-format stream-json --model=default')).toBe(false)
+  expect(explicitModel('claude --model default')).toBe(false)
+})
 
 test('prefix kiest model en effort en wordt van de prompt gehaald', () => {
   expect(override('+max fix deze bug')).toEqual({

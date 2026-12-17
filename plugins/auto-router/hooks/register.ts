@@ -9,24 +9,8 @@ const MODELS: Record<string, string> = {
 }
 const EFFORTS: readonly ModelEffort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 
-// Kwaliteit boven kosten: bij twijfel of fouten altijd het sterkste model.
-const FALLBACK: Choice = { model: 'opus', effort: 'high', why: 'standaard (geen oordeel)' }
-
-const ROUTER = `Je bent een router voor een AI-codeerassistent. Kies voor het verzoek hieronder het model en effort-niveau dat het JUISTE, volledige antwoord oplevert. Kwaliteit gaat voor: kies alleen een lichter model of lagere effort als dat de kwaliteit aantoonbaar niet raakt.
-
-Modellen:
-- opus: het sterkste model. Standaard voor alles met code, analyse, schrijven, plannen, debuggen, onderzoek, of meerdere stappen.
-- sonnet: alleen voor eenvoudige, eenduidige vragen of kleine bewerkingen waar elk sterk model hetzelfde juiste antwoord geeft.
-- haiku: alleen voor een groet of bedankje waar geen werk op volgt. Een bevestiging ("ja", "doe maar", "gedaan", "ingelogd") zet een taak voort: kies dan wat die taak nodig heeft.
-
-Effort (hoe diep het model nadenkt):
-- low: triviaal
-- medium: eenvoudig
-- high: normaal werk (standaard bij twijfel)
-- xhigh: lastig: lastige bugs, architectuur, meerstaps-taken, subtiele logica
-- max: zeer moeilijk: wiskunde/bewijzen, security, grote refactors, kritieke correctheid
-
-Twijfel je? Kies hoger. Antwoord met ALLEEN JSON: {"model":"opus|sonnet|haiku","effort":"low|medium|high|xhigh|max","why":"max 8 woorden"}`
+// Kwaliteit boven kosten: bij twijfel het sterkste model op normale effort.
+const FALLBACK: Choice = { model: 'opus', effort: 'high', why: 'standaard' }
 
 // Handmatige override: prompt begint met "+" plus model en/of effort,
 // bijv. "+max", "+opus xhigh", "+sonnet". Ontbreekt het model, dan opus;
@@ -70,8 +54,8 @@ export function geminiFromCommand(cmd: string): string | undefined {
 /** "gemini-4-neon-high" → "gemini neon · high"; "claude-opus-5-5-high" → "opus (google) · high". */
 export function geminiLabel(model: string): string {
   const m = model.match(/^(.*?)-(low|medium|high|xhigh)$/)
-  const base = m ? m[1] : model
-  const effort = m ? m[2] : undefined
+  const base = m?.[1] ?? model
+  const effort = m?.[2]
   let name = base.replace(/^gemini-\d+(?:\.\d+)?-/, 'gemini ').replace(/^gemini-/, 'gemini ')
   const claude = base.match(/^claude-(opus|sonnet|haiku)/)
   if (claude) name = `${claude[1]} (google)`
@@ -128,10 +112,9 @@ export function duo(text: string): { choice: Choice; rest: string } | undefined 
 }
 
 // Een kort vervolgbericht ("ja", "Ingelogd", "gedaan", "neem scherm over") zet de vorige taak voort.
-// De router ziet alleen dit bericht en vond zulke berichten triviaal, waardoor haiku echt werk deed.
 // Daarom houden we dan de vorige keuze. Alleen een los bedankje gaat naar haiku.
 const FOLLOW_UP_MAX = 60
-const THANKS = /^(bedankt|dank ?je( wel)?|dankjewel|dank u( wel)?|thanks|thank you|thx|merci)[\s!.,]*$/i
+const THANKS = /^(bedankt|dank ?je( wel)?|dankjewel|dank u( wel)?|thanks|thank you|thx|merci|top,? (bedankt|dank je))[\s!.,]*$/i
 
 export function followUp(text: string, lastWork: Choice | undefined): Choice | undefined {
   if (!lastWork) return undefined
@@ -143,7 +126,7 @@ export function followUp(text: string, lastWork: Choice | undefined): Choice | u
 
 // Midden in een sessie niet naar sonnet wisselen: de hele context moet dan opnieuw de cache in.
 // Gemeten (9-16 dec 2026): sonnet-beurten kostten zo samen meer dan dezelfde beurten op opus.
-// Opus met de effort die de router koos is dan beter en goedkoper.
+// Opus met de gekozen effort is dan beter en goedkoper.
 export function keepModel(choice: Choice, lastWork: Choice | undefined): Choice {
   if (lastWork && lastWork.model === 'opus' && choice.model === 'sonnet') {
     return { ...choice, model: 'opus', why: `${choice.why} (opus gehouden)`.trim() }
@@ -151,30 +134,91 @@ export function keepModel(choice: Choice, lastWork: Choice | undefined): Choice 
   return choice
 }
 
-function parse(text: string): Choice | undefined {
-  const m = text.match(/\{[\s\S]*\}/)
-  if (!m) return undefined
-  try {
-    const j = JSON.parse(m[0]) as Partial<Choice>
-    if (typeof j.model !== 'string' || !(j.model in MODELS)) return undefined
-    if (!EFFORTS.includes(j.effort as ModelEffort)) return undefined
-    return { model: j.model, effort: j.effort as ModelEffort, why: String(j.why ?? '').slice(0, 80) }
-  } catch {
-    return undefined
-  }
+// Lokale regelset (0 tokens): vervangt sinds 0.6.0 de aparte Sonnet-call per prompt.
+// Volgorde: groet/bedankje, zwaar werk, code, lang/meerstaps, afweging, Gemini-werk, korte vraag, standaard.
+const GREETING = /^(hoi|hallo|hey|hi|hoe gaat het|goedemorgen|goedemiddag|goedenavond|goeiemorgen|morgen|yo)[\s!.,?]*$/i
+const HEAVY = /\b(architectuur|architecture|refactor\w*|security|kwetsbaar\w*|race ?conditions?|deadlocks?|geheugenlek\w*|memory leaks?|lastige bugs?|moeilijke bugs?)\b/i
+const CODE = /```|\b(traceback|stack ?trace|exceptions?|errors?|bugs?|debug\w*|crash\w*|compil\w*|builds?|deploy\w*|commits?|merge|pull request|repo|scripts?|functies?|functions?|code|api|endpoints?|regex|sql|typescript|javascript|python|swift|bash|zsh|json|yaml|html|css|website|tests?|foutmelding\w*|werkt niet|kapot)\b|\b[\w~/-]+\.(?:tsx?|jsx?|py|swift|sh|json|ya?ml|html|css|plist|toml)\b/i
+const DEEP = /\b(waarom|moet ik|zou ik|kan ik beter|advies|strategie\w*|plan|plannen|beslis\w*|afweg\w*|vergelijk\w*|analyse\w*|analyseer|beste)\b/i
+const GEMINI = /\b(zoek\b[^.?!\n]{0,60}\b(?:op|uit)|opzoeken|uitzoeken|google\w*|vat\b[^.?!\n]{0,60}\bsamen|samenvat\w*|vertaal\w*|translate|brainstorm\w*|transcri\w*)\b/i
+const STEP = /^\s*(?:\d+[.)]|[-*•])\s+\S/gm
+
+/** Kiest model en effort voor een nieuw verzoek zonder modelcall. */
+export function classify(text: string): Choice {
+  const body = text.replace(LEAD, '').trim()
+  if (body.length <= 40 && (THANKS.test(body) || GREETING.test(body))) return { model: 'haiku', effort: 'low', why: 'groet of bedankje' }
+  if (HEAVY.test(body)) return { model: 'opus', effort: 'xhigh', why: 'zwaar werk' }
+  if (CODE.test(body)) return { model: 'opus', effort: 'high', why: 'code of debuggen' }
+  if (body.length > 1500 || (body.match(STEP) ?? []).length >= 3) return { model: 'opus', effort: 'high', why: 'lang of meerdere stappen' }
+  if (DEEP.test(body)) return { model: 'opus', effort: 'high', why: 'afweging of advies' }
+  if (GEMINI.test(body)) return { model: 'sonnet', effort: 'medium', why: 'Gemini-werk aansturen' }
+  if (body.length <= 160 && !body.includes('\n') && body.endsWith('?')) return { model: 'sonnet', effort: 'medium', why: 'korte vraag' }
+  return FALLBACK
+}
+
+// Zuinig bij krap tegoed: ~/.cache/claude-usage.json (claude-statusregel en claude-gebruik schrijven het).
+export type Usage = { five_hour?: { used_percentage?: number; resets_at?: number } }
+
+/** Of het 5-uursvenster boven 80% zit en nog niet gereset is. */
+export function busy(u: Usage | undefined, nowSec: number): boolean {
+  const f = u?.five_hour
+  if (!f || typeof f.used_percentage !== 'number') return false
+  if (typeof f.resets_at === 'number' && f.resets_at <= nowSec) return false
+  return f.used_percentage > 80
+}
+
+/** Eén effort-stap lager; low blijft low. */
+export function lower(c: Choice): Choice {
+  const i = EFFORTS.indexOf(c.effort)
+  const effort = EFFORTS[i - 1]
+  if (i <= 0 || !effort) return c
+  return { ...c, effort, why: `${c.why}, zuinig (5u > 80%)` }
+}
+
+// Uitzetten: AUTO_ROUTER_OFF=1 (scripts als claude-gebruik, vraag-claude, ClaudeBrug) of een expliciete
+// --model op de opdrachtregel. De desktop-app geeft zelf altijd --model mee (ook "default"), samen met
+// --input-format stream-json: dat telt niet als eigen keuze, anders routeert de app nooit meer.
+export function explicitModel(cmdline: string): boolean {
+  if (/(?:^|\s)--input-format(?:=|\s+)stream-json\b/.test(cmdline)) return false
+  const m = cmdline.match(/(?:^|\s)--model(?:=|\s+)["']?([^\s"']+)/)
+  const value = m?.[1]?.toLowerCase()
+  return value !== undefined && value !== 'default'
+}
+
+/** Waarom de router uit moet ('AUTO_ROUTER_OFF' of '--model'), of undefined. */
+export function offReason(env: string | undefined, cmdline: string): string | undefined {
+  const v = env?.trim() ?? ''
+  if (v !== '' && !/^(0|false|no|nee|uit|off)$/i.test(v)) return 'AUTO_ROUTER_OFF'
+  if (explicitModel(cmdline)) return '--model'
+  return undefined
 }
 
 export const register: Register = on => {
-  let isOn = true
+  let manual: boolean | undefined // /autoroute aan of uit; undefined = automatisch
+  let off: Promise<string | undefined> = Promise.resolve(undefined)
+  let reason: string | undefined
   let pending: Choice | undefined
   let current: { turnId: string; choice: Choice } | undefined
   let last: Choice | undefined
-  let lastWork: Choice | undefined // laatste keuze voor echt werk (nooit haiku)
+  let lastWork: Choice | undefined // laatste keuze voor echt werk (nooit haiku), zonder zuinig-stap
   let shown = '' // het auto-/handmatig-deel van de statusregel
   let gem: string[] = [] // Gemini-modellen in deze beurt
 
+  const routing = () => manual ?? reason === undefined
 
   on('session.start', async ($, e, next) => {
+    off = (async () => {
+      try {
+        const env = await $.env.get('AUTO_ROUTER_OFF')
+        if (offReason(env, '')) return offReason(env, '')
+        // De eigen opdrachtregel: ps van de ouder van deze shell (het claude-proces zelf).
+        const ps = await $.process.run(['/bin/sh', '-c', 'ps -o args= -p $PPID'], { timeoutMs: 3000 })
+        return offReason(undefined, ps.stdout)
+      } catch {
+        return undefined
+      }
+    })()
+    reason = await off
     await $.command.register({
       name: 'autoroute',
       description: 'Automatische model/effort-keuze: aan, uit of status',
@@ -185,24 +229,28 @@ export const register: Register = on => {
   on('command.run', { command: 'autoroute' }, async ($, e) => {
     const arg = e.args.trim().toLowerCase()
     if (arg === 'uit' || arg === 'off') {
-      isOn = false
+      manual = false
       $.ui.status(undefined)
       return { text: 'Auto-router staat uit: de sessie gebruikt weer het gewone model en effort.' }
     }
     if (arg === 'aan' || arg === 'on') {
-      isOn = true
+      manual = true
       return { text: 'Auto-router staat aan.' }
     }
-    const state = isOn ? 'aan' : 'uit'
+    reason = await off
+    const why = reason === '--model' ? ' (model gekozen met --model)' : reason ? ' (AUTO_ROUTER_OFF staat aan)' : ''
+    const state = routing() ? 'aan' : `uit${manual === false ? '' : why}`
     const l = last ? `Laatste keuze: ${last.model} / ${last.effort} (${last.why}).` : 'Nog geen keuze gemaakt.'
     return {
-      text: `Auto-router staat ${state}. ${l} Gebruik /autoroute aan of /autoroute uit. Eén prompt zelf kiezen: begin met bijv. +max of +opus xhigh. Claude en Gemini laten sparren op het hoogste niveau: +duo <vraag>.`,
+      text: `Auto-router staat ${state}. Kiest lokaal met vaste regels, zonder extra modelcall. ${l} Gebruik /autoroute aan of /autoroute uit. Eén prompt zelf kiezen: begin met bijv. +max of +opus xhigh. Claude en Gemini laten sparren op het hoogste niveau: +duo <vraag>.`,
     }
   })
 
   on('prompt.submit', async ($, e, next) => {
     // Alleen echte, getypte prompts die een nieuwe beurt starten.
-    if (!isOn || e.command || e.isMeta || e.turnId || e.text.trim() === '') return next(e)
+    if (e.command || e.isMeta || e.turnId || e.text.trim() === '') return next(e)
+    reason = await off
+    if (!routing()) return next(e)
 
     const d = duo(e.text)
     if (d) {
@@ -226,34 +274,25 @@ export const register: Register = on => {
     }
 
     const f = followUp(e.text, lastWork)
-    if (f) {
-      pending = f
-      last = pending
-      shown = `${f.why === 'bedankje' ? 'auto' : 'vervolg'}: ${pending.model} · ${pending.effort}`
-      gem = []
-      $.ui.status(statusText(shown, gem))
-      return next(e)
+    const base = f ?? keepModel(classify(e.text), lastWork)
+    let usage: Usage | undefined
+    try {
+      const home = await $.env.get('HOME')
+      if (home) usage = JSON.parse(await $.fs.read(`${home}/.cache/claude-usage.json`)) as Usage
+    } catch {
+      usage = undefined
     }
-
-    const r = await $.model.complete({
-      model: 'claude-sonnet-5-5',
-      system: ROUTER,
-      prompt: `Verzoek:\n"""\n${e.text.slice(0, 6000)}\n"""`,
-      maxTokens: 200,
-      effort: 'low',
-      timeoutMs: 15000,
-    }).catch(() => undefined)
-
-    pending = keepModel((r && r.isAnswered && parse(r.text)) || FALLBACK, lastWork)
-    last = pending
-    if (pending.model !== 'haiku') lastWork = pending
-    shown = `auto: ${pending.model} · ${pending.effort}`
+    const choice = busy(usage, Math.floor(Date.now() / 1000)) ? lower(base) : base
+    pending = choice
+    last = choice
+    if (!f && base.model !== 'haiku') lastWork = base
+    shown = `${f && f.why !== 'bedankje' ? 'vervolg' : 'auto'}: ${choice.model} · ${choice.effort}${choice !== base ? ' (zuinig)' : ''}`
     gem = []
     $.ui.status(statusText(shown, gem))
     return next(e)
   }).catch(($, e, next) => {
-    // Faalt de router, dan gaat de prompt gewoon door op het sterkste model.
-    pending = FALLBACK
+    // Gaat er iets mis, dan gaat de prompt gewoon door: met routing aan op het sterkste model.
+    pending = routing() ? FALLBACK : undefined
     return next(e)
   })
 
@@ -295,7 +334,7 @@ export const register: Register = on => {
 
   on('turn.step', async function* ($, e, next) {
     // Alleen de hoofdlus; subagents houden hun eigen instellingen.
-    if (!isOn || e.agentId !== undefined || !current || current.turnId !== e.turnId) return yield* next(e)
+    if (manual === false || e.agentId !== undefined || !current || current.turnId !== e.turnId) return yield* next(e)
     const { model, effort } = current.choice
     return yield* next({
       ...e,

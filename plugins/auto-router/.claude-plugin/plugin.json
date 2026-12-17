@@ -1,1 +1,1 @@
-{ "name": "auto-router", "version": "0.5.0", "description": "Kiest per prompt zelf het model en effort-niveau, met kwaliteit voorop, houdt de vorige keuze bij korte vervolgberichten en heeft een duo-modus (+duo) met Gemini" }
+{"name": "auto-router", "version": "0.6.0", "description": "Kiest per prompt zelf het model en effort-niveau met een lokale regelset (0 extra tokens), houdt de vorige keuze bij korte vervolgberichten, is zuiniger bij krap tegoed, staat uit bij AUTO_ROUTER_OFF=1 of --model en heeft een duo-modus (+duo) met Gemini"}
